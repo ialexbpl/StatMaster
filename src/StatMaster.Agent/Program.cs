@@ -1,4 +1,7 @@
 ﻿using StatMaster.Agent;
+using StatMaster.Protocol;
+
+FileLog.Start("agent"); //starts the file log for the agent
 
 var options = AgentRuntimeOptions.Load(args);
 

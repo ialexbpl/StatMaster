@@ -1,16 +1,21 @@
-using Microsoft.EntityFrameworkCore;
+ using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
+using StatMaster.Protocol;
 using StatMaster.Server;
 using StatMaster.Server.Endpoints;
 using StatMaster.Server.Queries;
+
+FileLog.Start("server");//starts the file log for the server
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
     WebRootPath = Path.Combine("UI", "wwwroot")
-});//wires automatically appsettings
+});
+
+//wires automatically appsettings
 /*
 Automatycznie wczytuje:
 
@@ -31,6 +36,7 @@ string dbConnection = ResolveDatabaseConnection(configuredDbConnection);
 
 builder.Services.AddDbContextFactory<StatMasterDbContext>(options =>
     options.UseSqlite(dbConnection));
+    
 builder.Services.AddScoped<DashboardReadService>();
 builder.Services.AddScoped<AdminUserService>();
 builder.Services.AddScoped<IPasswordHasher<AdminUserModel>, PasswordHasher<AdminUserModel>>();
@@ -41,6 +47,7 @@ builder.Services.AddRazorPages(options =>
 {
     options.RootDirectory = "/UI/Pages";
 });
+
 builder.Services.AddServerSideBlazor();
 
 builder.Services
@@ -53,6 +60,8 @@ builder.Services
         options.SlidingExpiration = true;
         options.ExpireTimeSpan = TimeSpan.FromHours(8);
     });
+
+
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("DashboardAccess", policy =>
@@ -67,14 +76,18 @@ var dbOptions = new DbContextOptionsBuilder<StatMasterDbContext>()
     .Options;
 
 using var schedulerDb = new StatMasterDbContext(dbOptions);
+
 schedulerDb.Database.EnsureCreated();
 schedulerDb.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
 schedulerDb.Database.ExecuteSqlRaw("PRAGMA busy_timeout=5000;");
 EnsureAdminUsersTable(schedulerDb);
 SeedDefaultAdminIfMissing(schedulerDb);
 
-// fallback onboarding: jeśli DB puste, zasiej z appsettings
+
+//____________________________________________
+// fallback onboarding: jeśli DB puste, zaSILAJ z appsettings I BUDUJ PODCZAS DOTNET BUILD
 MetricCatalogBootstrapper.SeedFromAppsettingsIfEmpty(schedulerDb, builder.Configuration);
+
 List<MetricModel> itemsToAsk = DbMetricCatalogReader.ResolveEnabledItems(schedulerDb);
 
 // safety fallback: jeśli DB da 0, bierzemy appsettings
@@ -92,9 +105,10 @@ if (itemsToAsk.Count == 0)
 //setup the server and listen for the agent and query the metric
 //tzw "manualne wstrzyknięcie zależności"
 var runtime = ServerRuntimeOptions.FromConfiguration(builder.Configuration);//bierzemy port, certyfikat i token z configu
+
 var queryOptions = MetricQueryTimeout.FromConfiguration(builder.Configuration);//bierzemy timeout z configu
 
-var queryService = new MetricQueryService(queryOptions);//tworzymy queryService z timeoutem
+var queryService = new MetricQueryService(queryOptions);//tworzymy queryService instancje METRICQUERYSERVICE i wstrzykuje do niej timeout
 
 builder.Services.AddSingleton(sp =>
 {
@@ -109,7 +123,9 @@ builder.Services.AddSingleton(sp =>
 
 var app = builder.Build();
 var dbFactory = app.Services.GetRequiredService<IDbContextFactory<StatMasterDbContext>>();
-var listener = app.Services.GetRequiredService<AgentListener>();
+
+var listener = app.Services.GetRequiredService<AgentListener>(); //pobieramy listener z services tworzy jeden listener na cały server potem przekazujemy go do sessionHandler
+
 app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -119,19 +135,23 @@ app.MapDashboardEndpoints();
 app.MapBlazorHub();
 app.MapFallbackToPage("/_Host");
 
-_ = Task.Run(async () =>
+
+
+//klasyczny wzorzec wstrzykiwania zależności i delegacji zadań.
+_ = Task.Run(async () => //odpalamy accept loopa w nowym wątku w tle dzieki async mozemy uzywac await zeby miec pewnosc ze task sie skonczy
 {
     try
-    {
-        await listener.ListenAndServeAsync(
-            sessionHandler: (agentId, stream, cancellationToken) =>
+    {       //tutaj czekamy na przejscie przez listenAndServeAsync
+        await listener.ListenAndServeAsync( //petla akceptująca połączenia od agentów await czeka na na przejscie przez listenAndServeAsync
+
+            sessionHandler: (agentId, stream, cancellationToken) => //robiy lambde i podajemy ja listnerowi do kieszeni i tworzymy jej argumenty ktore pozniej wpadna
             {
-                var sessionScheduler = new MetricScheduler(queryService, dbFactory, listener);
-                return sessionScheduler.RunAsync(agentId, stream, itemsToAsk, cancellationToken);
+                var sessionScheduler = new MetricScheduler(queryService, dbFactory, listener); //tworzymy dedykowany scheduler dla danego agenta sesji wstrzykujac polaczenie z db, serwisem
+                return sessionScheduler.RunAsync(agentId, stream, itemsToAsk, cancellationToken); //uruchamiamy scheduler dla danego agenta sesji
             },
-            cancellationToken: app.Lifetime.ApplicationStopping);
+            cancellationToken: app.Lifetime.ApplicationStopping); //Gdy aplikacja zacznie procedurę zamykania np. sygnał SIGTERM lub Ctrl+C, ten token zostanie anulowany dając sygnał pętli akceptującej połączenia, aby przestała przyjmować nowych agentów
     }
-    catch (OperationCanceledException)
+    catch (OperationCanceledException) //jezeli aplikacja zostanie zamknieta przez sygnał SIGTERM lub Ctrl+C watek zwolnimy task.run
     {
         // app is shutting down
     }
@@ -139,11 +159,12 @@ _ = Task.Run(async () =>
     {
         Console.WriteLine($"[Server] Listener stopped: {ex.Message}");
     }
-}, app.Lifetime.ApplicationStopping);
+}, app.Lifetime.ApplicationStopping);//Jeśli aplikacja zostanie zatrzymana jeszcze zanim pula wątków zdąży w ogóle wystartować tę lambdę, zadanie nie zostanie nawet uruchomione.
 
-await app.RunAsync();
 
-//responsibility of file: setup the server 
+await app.RunAsync(); //Uruchamia główny proces aplikacji
+
+
 
 static string ResolveDatabaseConnection(string connectionString)
 {
@@ -168,6 +189,8 @@ static string ResolveDatabaseConnection(string connectionString)
     return builder.ToString();
 }
 
+
+
 static void EnsureAdminUsersTable(StatMasterDbContext db)
 {
     db.Database.ExecuteSqlRaw(
@@ -188,6 +211,9 @@ static void EnsureAdminUsersTable(StatMasterDbContext db)
         ON AdminUsers (Username);
         """);
 }
+
+
+
 
 static void SeedDefaultAdminIfMissing(StatMasterDbContext db)
 {
