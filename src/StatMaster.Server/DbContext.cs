@@ -33,6 +33,8 @@ public sealed class StatMasterDbContext : DbContext //EF MOWI ZE TO GLOWNY KONTE
             .IsUnique();
     }
 }
+
+
 /*
 
 Jak to się łączy z resztą systemu:

@@ -3,26 +3,42 @@ using Microsoft.Extensions.Configuration;
 namespace StatMaster.Server;
 
 
-//helper class to read the metric configuration from the configuration file
-public static class MetricConfigReader //to klasa pomocnicza do odczytu konfiguracji metryk z pliku konfiguracyjnego
+/// IConfiguration to wbudowany interfejs w .NET, 
+/// który dostarcza surowy mechanizm czytania par klucz-wartość (np. z appsettings.json
+///ale nie zna Twojej logiki biznesowej.
+/// Nie wie na przykład:Czym w Twojej domenie jest MetricModel.
+/// I ze interesuje mnie tylko Enabled == true
+
+
+//helper class to read the metric config from the configuration file
+public static class MetricConfigReader 
 {
-    public static List<MetricModel> ResolveEnabledItems(IConfiguration configuration)//this line reads the metric configuration from the configuration file
+
+    //Klasa statyczna – nie można tworzyć jej obiektów za pomocą new.
+    // Służy wyłącznie jako zbiór czystych funkcji pomocniczych.
+    public static List<MetricModel> ResolveEnabledItems(IConfiguration configuration)
     {
-        var items = configuration
-            .GetSection("MetricCatalog:Items")
-            .Get<List<MetricModel>>() ?? new List<MetricModel>(); //zaciagamy liste metric
+        var items = configuration //tworze obiekt z configuration
+            .GetSection("MetricCatalog:Items")//bierzemy section MetricCatalog:Items
+            .Get<List<MetricModel>>() ?? new List<MetricModel>(); 
+            //^^ Automatycznie mapuje właściwości z pliku JSON na pola klasy MetricModel
+            //?? Jeśli w pliku brakuje sekcji MetricCatalog:Items to robi pusta
+        return items//zwracam obiekt z lista metryk
 
-        return items//filtrujemy
-            .Where(i => i.Enabled) //enabled =true
-            .GroupBy(i => i.Key, StringComparer.OrdinalIgnoreCase) //z kazdego elementu bierzemy key (np. system.hostname) i grupujemy po nim
-            .Select(g => g.First()) //z kazdego grupy bierzemy pierwszy element np. system.hostname
-            .ToList();//zwracam liste metric
+        //filtruje enabled = true
+            .Where(i => i.Enabled) //filtruje enabled = true
+            .GroupBy(i => i.Key, StringComparer.OrdinalIgnoreCase) //grupuje po kluczu jeden wpis na klucz
+            //tu g to grupa i to jeden wpis z grupy
+            .Select(g => g.First()) //bierze tylko pierwszy napotkany wpis z każdej grupy
+            .ToList();//wrzuca do nowej listy List<MetricModel>
     }
-
+    //wywolouje to wyzej 
     public static string[] ResolveEnabledKeys(IConfiguration configuration)
         => ResolveEnabledItems(configuration)
-            .Select(i => i.Key) //z kazdego elemetu bierzemy key (np. system.hostname)
-            .ToArray();//zwracam tablice kluczy metryk
+            .Select(i => i.Key) //Z  obiektw MetricModel wyciga same nazwy tekstowe kluczy
+            .ToArray();//zwracam tablice kluczy metryk i przypisuje do string[]
 }
-//Responsibility: Reads the metric configuration from the configuration file and returns the enabled keys.
-//Why we need this class: To help the MetricScheduler class to get the enabled keys from the configuration file.
+///
+/// !!!!!!!!!! WAZNE TA FILTROWANA LISTA COFIG  ENABLED = TRUE IDZIE ZAWSZE DO BOOTSTRAPPERA
+/// !!!!!!!!!! ORAZ DO PROGRAM.CS I JEST WYKORZYSTANA W MOMENCIE GDY NIE MA METRYK W DB
+/// 

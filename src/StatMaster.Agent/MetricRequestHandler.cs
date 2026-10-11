@@ -3,37 +3,46 @@ using StatMaster.Protocol;
 
 namespace StatMaster.Agent;
 
-public sealed class MetricRequestHandler//class to handle the request from the server
-{
-    private readonly MetricRegistry _metricRegistry; //dependency injection
 
-    public MetricRequestHandler(MetricRegistry metricRegistry) //constructor to store the dependency
+/// Obsługuje pojedyncze żądania sieciowe o metryki przychodzące z serwera na poziomie protokołu binarnego.
+
+public sealed class MetricRequestHandler
+{
+    // Wstrzyknięta zależność do rejestru metryk (wykonawcy pomiarów w systemie).
+    private readonly MetricRegistry _metricRegistry;
+
+    // Konstruktor realizujący wzorzec Dependency Injection (Constructor Injection).
+    public MetricRequestHandler(MetricRegistry metricRegistry)
     {
         _metricRegistry = metricRegistry;
     }
 
-//method to handle the request from the server
+    /// Przetwarza odebraną ramkę protokołu, odczytuje żądaną metrykę i odsyła wynik do serwera.
+
     public async Task HandleAsync(ProtocolFrame request, Stream stream, CancellationToken cancellationToken = default)
     {
-        string responseText; //local variable to store the response
+        string responseText; // Bufor na sformatowaną odpowiedź tekstową ("OK|..." lub "ERR|...").
 
-        if (request.Type != MessageType.AskForMetric) //if the request type is not AskForMetric the right type, return an error
+        // Walidacja kontraktu protokołu: handler akceptuje wyłącznie zapytania typu AskForMetric.
+        if (request.Type != MessageType.AskForMetric)
         {
             responseText = $"ERR|unexpected-type:{request.Type}";
         }
         else
         {
-            string key = Encoding.UTF8.GetString(request.Payload); //decode the key from the payload
-            Console.WriteLine($"[Agent] AskForMetric: {key}"); //log the key
-            responseText = _metricRegistry.Collect(key); //call the registry to collect the metric
+            // Deserializacja nazwy metryki z ładunku bajtowego (UTF-8).
+            string key = Encoding.UTF8.GetString(request.Payload);
+            Console.WriteLine($"[Agent] AskForMetric: {key}");
+
+            // Delegacja wykonania pomiaru do rejestru metryk wbudowanych lub skryptowych.
+            responseText = _metricRegistry.Collect(key);
         }
 
-        byte[] responsePayload = Encoding.UTF8.GetBytes(responseText); //encode the response to bytes
+        // Serializacja tekstu odpowiedzi do postaci binarnej UTF-8.
+        byte[] responsePayload = Encoding.UTF8.GetBytes(responseText);
 
-        //send the response to the server again using my shared protocol
+        // Zapakowanie danych w ramkę protokołu ResponseMetric i asynchroniczna wysyłka przez strumień (np. SslStream).
         await FrameCodec.SendFrameAsync(stream, MessageType.ResponseMetric, responsePayload, cancellationToken);
-        Console.WriteLine($"[Agent] ResponseMetric: {responseText}"); //log the response
+        Console.WriteLine($"[Agent] ResponseMetric: {responseText}");
     }
 }
-
-//Responsibility of file: protocol-level handling of metric requests.

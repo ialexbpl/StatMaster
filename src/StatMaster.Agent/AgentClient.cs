@@ -50,7 +50,7 @@ public sealed class AgentClient
         //really creating a tcp client and connect to server
         using var client = new TcpClient();
         Console.WriteLine($"[Agent] Connecting to {_options.ServerHost}:{_options.ServerPort}...");
-        await client.ConnectAsync(_options.ServerHost, _options.ServerPort, cancellationToken); //wait for connection (stream)
+        await client.ConnectAsync(_options.ServerHost, _options.ServerPort, cancellationToken); //wait for connection (stream) to seerver we have the config from runtimeoptions
         Console.WriteLine("[Agent] Connected.");
 
         using var netStream = client.GetStream(); //using the stream from the socket

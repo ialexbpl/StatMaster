@@ -12,19 +12,21 @@ using System.Security.Authentication;
 
 namespace StatMaster.Server;
 
+//sealed oznacza, że żadna inna klasa nie może po niej dziedziczyć
 public sealed class AgentListener //class to listen for the agent and query the metric with certificate and expected token
 {
+    //referencje i wskazzniki
     private readonly int _port; //port to listen on
     private readonly MetricQueryService _queryService; //query service to query the metric /?///// ask what exactly isdone here are we defining variables or poinitng to a pllace or what
     private readonly X509Certificate2 _serverCertificate; //certificate to use for the server
     private readonly string _expectedToken; //expected token to use for the server
-    private readonly IDbContextFactory<StatMasterDbContext> _dbFactory;
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _sessions =
+    private readonly IDbContextFactory<StatMasterDbContext> _dbFactory; //factory to create the database context
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _sessions = //bezpieczny słownik trzymający aktywne sesje agentów
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _rebootRequests =
         new(StringComparer.OrdinalIgnoreCase);
 
-    public bool RequestReboot(string agentId)
+    public bool RequestReboot(string agentId)   //reboot api 
     {
         if (string.IsNullOrWhiteSpace(agentId) || !_sessions.ContainsKey(agentId))
             return false;
@@ -39,7 +41,7 @@ public sealed class AgentListener //class to listen for the agent and query the 
         return !string.IsNullOrWhiteSpace(agentId) && _rebootRequests.TryRemove(agentId, out _);
     }
 
-    //storing the dependencies like tools we are using
+    //konstruktor for storing the dependencies like tools we are using
     public AgentListener(
         int port,
         MetricQueryService queryService,
@@ -53,52 +55,55 @@ public sealed class AgentListener //class to listen for the agent and query the 
         _expectedToken = expectedToken;
         _dbFactory = dbFactory;
     }
+    //_____________________nasłuch i polaczenie________________________________
 
-    //accept loop: kazde polaczenie dostaje wlasny watek OS (thread-per-connection)
-    public async Task ListenAndServeAsync(
-        Func<string, Stream, CancellationToken, Task> sessionHandler,
+    //t oglowna petla nasluchujaca accept loop: kazde polaczenie dostaje wlasny watek OS (thread-per-connection)
+    public async Task ListenAndServeAsync( //petla akceptująca połączenia od agentów
+        Func<string, Stream, CancellationToken, Task> sessionHandler, //sessionHandler to lambda zwrotna która obsługuje sesję agenta funkcja zwraca taska listner ja trzyma w pamięci 
         CancellationToken cancellationToken = default)
     {
-        using var listener = new TcpListener(IPAddress.Any, _port);
-        listener.Start();
+        using var listener = new TcpListener(IPAddress.Any, _port); 
+        listener.Start();// tworzymy instancje listenera na wszystkich kartach (0.0.0.0) i port 50001
 
         Console.WriteLine($"[Server] Listening on 0.0.0.0:{_port}");
         Console.WriteLine("[Server] Waiting for agent connections...");
 
         try
         {
-            while (!cancellationToken.IsCancellationRequested)
+            while (!cancellationToken.IsCancellationRequested) //petla while działa dopóki nie zostanie anulowane cnp wylaczny serwer lub wyjatek
             {
                 TcpClient client;
                 try
                 {
-                    client = await listener.AcceptTcpClientAsync(cancellationToken);
+                    client = await listener.AcceptTcpClientAsync(cancellationToken); //wisi az ktos sie polaczy czeka bez obciążania procesora
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) //jesli srv jest zamykany to watek sie zakonczy
                 {
                     break;
                 }
 
-                string remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
+                string remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown"; //pobiera adres ip agenta
                 Console.WriteLine($"[Server] Agent connected: {remote}");
-                StartSessionThread(client, remote, sessionHandler, cancellationToken);
-            }
+
+                StartSessionThread(client, remote, sessionHandler, cancellationToken); //uruchamia watek dla danego agenta i zrzuca tam polaczenie i petla moze leciec dalej
+            }   //nizej mamy ta metode i podajemy watkowi argumenty ktorych potrzbuej do obsługi sesji agenta 
         }
         finally
         {
-            listener.Stop();
+            listener.Stop(); //zamykamy listener na koncu metody zebu zamknac nasluch po to zeby zwolnic port 
         }
     }
 
-    private void StartSessionThread(
-        TcpClient client,
-        string remote,
-        Func<string, Stream, CancellationToken, Task> sessionHandler,
-        CancellationToken cancellationToken)
+    private void StartSessionThread( //tworzy nowy watek dla danego agenta i zrzuca tam polaczenie i petla moze leciec dalej
+        TcpClient client, //gniazdo jeden agent
+        string remote, //adres ip agenta
+        Func<string, Stream, CancellationToken, Task> sessionHandler, //oddajemy do watku sessionHandler z program.cs
+        CancellationToken cancellationToken) //token anulowania sesji ctrl+c
     {
         var thread = new Thread(() =>
-        {
-            HandleSessionAsync(client, sessionHandler, cancellationToken).GetAwaiter().GetResult();
+        {                            //pdoajemy handlera tylko dalej
+            HandleSessionAsync(client, sessionHandler, cancellationToken).GetAwaiter().GetResult(); 
+                                                                        //blokuje ten nowo utworzony wątek, dopóki cała asynchroniczna metoda HandleSessionAsync nie zostanie wykonana
         })
         {
             IsBackground = true,
@@ -106,7 +111,7 @@ public sealed class AgentListener //class to listen for the agent and query the 
         };
 
         Console.WriteLine($"[Server] Session thread started: {thread.Name} (id={thread.ManagedThreadId})");
-        thread.Start();
+        thread.Start(); //rozpoczynamy watek tego agenta
     }
 
     private async Task HandleSessionAsync(
@@ -118,58 +123,67 @@ public sealed class AgentListener //class to listen for the agent and query the 
         {
             try
             {
-                await using var netStream = client.GetStream();
-                await using var sslStream = new SslStream(netStream, false, (_, _, _, _) => true);
+                await using var netStream = client.GetStream(); //pobiera strumien danych z gniazda clienta
+                await using var sslStream = new SslStream(netStream, false, (_, _, _, _) => true); //tworzy nowy ssl stream z net streama naklada ssl na surowy strumien danych
 
+//__________________________authentication_____________________________________
+
+                    // wykonujemy kryptograficzy uscisk dloni  
                 await sslStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
-                    ServerCertificate = _serverCertificate,
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    ServerCertificate = _serverCertificate, //przedstawiamy certyfikat serwera
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, //negocjujemy wersje ssl
                     ClientCertificateRequired = false
                 },
                 cancellationToken);
 
                 Console.WriteLine("[Server] TLS established.");
 
-                ProtocolFrame helloFrame = await FrameCodec.ReceiveFrameAsync(sslStream, cancellationToken);
-                if (helloFrame.Type != MessageType.Hello)
+                ProtocolFrame helloFrame = await FrameCodec.ReceiveFrameAsync(sslStream, cancellationToken); //odbieramy pierwsza ramke hello od agenta
+                if (helloFrame.Type != MessageType.Hello) //jesli ramka nie jest hello to rzucamy wyjatek
                 {
-                    throw new InvalidOperationException($"Expected Hello, got: {helloFrame.Type}");
+                    throw new InvalidOperationException($"Expected Hello, got: {helloFrame.Type}"); //rzucamy wyjatek jesli ramka nie jest hello
                 }
 
-                string helloText = Encoding.UTF8.GetString(helloFrame.Payload);
+                string helloText = Encoding.UTF8.GetString(helloFrame.Payload); //konwertujemy ramke hello na tekst
+                
                 Console.WriteLine($"[Server] Hello received: {helloText}");
-                string[] parts = helloText.Split('|');
+                string[] parts = helloText.Split('|'); //dzielimy tekst na części po | tylko do debugu
 
-                if (parts.Length != 2)
+                if (parts.Length != 2) //jesli nie ma 2 części to rzucamy wyjatek
                 {
                     throw new InvalidOperationException("Invalid Hello format. Expected: agentId|token");
                 }
 
-                string agentId = parts[0];
-                string token = parts[1];
-                if (!string.Equals(token, _expectedToken, StringComparison.Ordinal))
+                string agentId = parts[0]; //pobiera agentId z ramki hello
+                string token = parts[1]; //pobiera token z ramki hello
+                if (!string.Equals(token, _expectedToken, StringComparison.Ordinal)) //porownujemy token z oczekiwanym tokenem
                 {
-                    throw new UnauthorizedAccessException("Hello token is invalid.");
+                    throw new UnauthorizedAccessException("Hello token is invalid."); //rzucamy wyjatek jesli token jest nieprawidłowy i intruz wylatujeeeeee! narazieeeee!
                 }
 
-                string? remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString();
-                await UpsertAgentIpAsync(agentId, remoteIp, cancellationToken);
+                string? remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString(); //pobiera adres ip agenta z gniazda clienta i konwertuje na string
+                await UpsertAgentIpAsync(agentId, remoteIp, cancellationToken); //aktualizujemy adres ip agenta w bazie danych
 
-                Console.WriteLine($"[Server] Hello accepted. agentId={agentId}");
+                Console.WriteLine($"[Server] Hello accepted. agentId={agentId}"); //logujemy ze sesja zostala akceptowana
 
-                using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                ReplaceSession(agentId, sessionCts);
+//_______________cancelation token source inside handle session async_____________________________________
+                //serce cyklu zycia sesji agenta i sprzatanie zasobow
+                using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); //Tworzy powiązany token anulowania reaguje na zam srv i reczne przerwanie
+                ReplaceSession(agentId, sessionCts); //zastapiamy stara sesje nowa wstawiamy sessioncts do slownika _sessions pod kluczem adenta jesli agent taki jzu wislial to go usuwa
 
                 try
-                {
-                    await sessionHandler(agentId, sslStream, sessionCts.Token);
+                {     //To jest zwykłe wywołanie funkcji, jak foo(a, b, c).
+                    await sessionHandler(agentId, sslStream, sessionCts.Token); //wywolujemy delegata lambdy
+                          //w tym miejscu watek pracuje i zeka dopoki komunikacja sie nie skonczy 
                 }
                 finally
                 {
-                    RemoveSession(agentId, sessionCts);
+                    RemoveSession(agentId, sessionCts); //finally zawsze usuwa sesje ze slownika _sessions eliminuje dublowanie sesji
                 }
             }
+//mutex for preventing double sessions idea
+ 
             catch (OperationCanceledException)
             {
                 // shutdown albo nowa sesja tego samego AgentId zastapila stara
@@ -180,35 +194,35 @@ public sealed class AgentListener //class to listen for the agent and query the 
             }
         }
     }
-
+            //motoda pomocniccza zapobiega podwojne polaczenia jednego agneta 
     private void ReplaceSession(string agentId, CancellationTokenSource sessionCts)
-    {
-        if (_sessions.TryRemove(agentId, out var previous))
+    {     //Próbuje usunąć wpis dla danego agentId ze słownika _sessions dodatkowo Wyciąga stary obiekt (previous), który tam siedział
+        if (_sessions.TryRemove(agentId, out var previous)) 
         {
             Console.WriteLine($"[Server] Replacing existing session for {agentId}");
-            previous.Cancel();
+            previous.Cancel(); //anulujemy stary token i zakancza watek wracajac do polacenia nowego
         }
 
         _sessions[agentId] = sessionCts;
     }
-
-    private void RemoveSession(string agentId, CancellationTokenSource sessionCts)
-    {
-        if (_sessions.TryGetValue(agentId, out var current) && ReferenceEquals(current, sessionCts))
-            _sessions.TryRemove(agentId, out _);
+    //motoda pomocniczazakonczenie sesji agenta
+    private void RemoveSession(string agentId, CancellationTokenSource sessionCts) //pobieramuy obiekt CancellationTokenSource ktory jest w slowniku pod kluczem agenta
+    {           //czy w słowniku pod kluczem agentId nadal znajduje się dokładnie ta sama sesja (ten sam obiekt w pamięci), 
+        if (_sessions.TryGetValue(agentId, out var current) && ReferenceEquals(current, sessionCts))  //jesli id sesji jest taki jak canecletion token source podaje
+            _sessions.TryRemove(agentId, out _);//to usuwamy sesje ze slownika _sessions
     }
 
-    private async Task UpsertAgentIpAsync(string agentId, string? ip, CancellationToken cancellationToken)
+    private async Task UpsertAgentIpAsync(string agentId, string? ip, CancellationToken cancellationToken) //aktualizacja adresu ip agenta w bazie danych
     {
         if (string.IsNullOrWhiteSpace(agentId) || string.IsNullOrWhiteSpace(ip))
             return;
 
-        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
-        var target = await db.AgentTargets.FirstOrDefaultAsync(x => x.AgentId == agentId, cancellationToken);
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);//otwiera dedykowana sesje z db
+        var target = await db.AgentTargets.FirstOrDefaultAsync(x => x.AgentId == agentId, cancellationToken); //target represents a database connecton were checking does agent already exists in db
 
-        if (target is null)
+        if (target is null) //if agent does not exist in db, we add it
         {
-            db.AgentTargets.Add(new AgentTargetModel
+            db.AgentTargets.Add(new AgentTargetModel//addin here as a new target
             {
                 AgentId = agentId,
                 DisplayName = agentId,

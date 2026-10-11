@@ -2,18 +2,16 @@ using System.Buffers.Binary;
 
 namespace StatMaster.Protocol;
 
-/// <summary>
-/// Koduje i dekoduje ramki protokolu.
-/// Format ramki na "drucie":
+
 /// [2 bajty Type][4 bajty PayloadLength][Payload...].
-/// </summary>
+
 public static class FrameCodec
 {
-    // Rozmiar naglowka: 2 bajty typu + 4 bajty dlugosci payloadu.
-    public const int HeaderSize = 6;
+    // Rozmiar headera: 2 bajty typu + 4 bajty dlugosci payloadu.
+    public const int HeaderSize = 6; //header
 
     // Bezpieczny limit payloadu (1 MB), zeby nie czytac/nie wysylac absurdalnie duzych danych.
-    public const int MaxPayloadBytes = 1024 * 1024; // 1 MB na start
+    public const int MaxPayloadBytes = 1024 * 1024; // ochrona przed atakiem dos oom
 
     public static async Task SendFrameAsync(
         Stream stream,                // Strumien wyjsciowy (NetworkStream/SslStream).
@@ -22,33 +20,38 @@ public static class FrameCodec
         CancellationToken cancellationToken = default) // Pozwala przerwac operacje I/O.
     {
         // Obrona przed null-em przekazanym zamiast strumienia.
-        if (stream is null) throw new ArgumentNullException(nameof(stream));
+        if (stream is null) throw new ArgumentNullException(nameof(stream)); //jesli stream jest null to rzucamy exception z argumentem nameof(stream)
+        
+        //jesli payload jest null to traktujemy go jako pusty payload
+        payload ??= Array.Empty<byte>();//czyli pusta tablica bajtow
 
-        // Jesli caller podal null, traktujemy to jako pusty payload.
-        payload ??= Array.Empty<byte>();
-
-        // Walidacja limitu, zanim zaczniemy wysylac cokolwiek.
+        // Walidacja 
         if (payload.Length > MaxPayloadBytes)
         {
             throw new InvalidOperationException(
                 $"Payload is too large: {payload.Length} bytes.");
         }
 
-        // Tworzymy bufor naglowka o stalej dlugosci 6 bajtow.
+        // Naglowek zawsze ma 6 bajtow: [Type 2B][Length 4B]. Na poczatku same zera.
         byte[] header = new byte[HeaderSize];
 
-        // Bajty 0..1: zapis typu wiadomosci jako ushort (little-endian).
+        // Bajty 0-1: MessageType jako ushort LE.
+        // AskForMetric = 2 -> na drucie 02 00 (nie 00 02). LE = najpierw mlodszy bajt.
+        // Write*LittleEndian zapisuje tak samo na i na BE, odbiorca zawsze czyta LE.
+        //02 00
         BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(0, 2), (ushort)type);
 
-        // Bajty 2..5: zapis dlugosci payloadu jako uint (little-endian).
+        // Bajty 2-5: ile bajtow payloadu leci po naglowku (uint LE), nie "bajty 2 i 4".
+        // AsSpan(2, 4) = start index 2, dlugosc 4. Przy kluczu "os" (2 znaki UTF-8) -> 02 00 00 00.
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(2, 4), (uint)payload.Length);
 
         // Najpierw zawsze wysylamy naglowek.
         await stream.WriteAsync(header, cancellationToken);
 
-        // Potem wysylamy payload tylko wtedy, gdy ma jakas zawartosc.
+        // Potem wysylamy payload tylko wtedy, gdy ma jakas zawartosc (jesli nie ma to nie wysylamy)
         if (payload.Length > 0)
-        {
+        {    //WRITE ASYNC TO WRITE THE PAYLOAD TO THE STREAM CZYDLI DO KABLA 
+        //WRITE ASYNC TO WBUDOWANA METODA DO ZAPISYWANIA BAJTOW DO STRUMIENIA
             await stream.WriteAsync(payload, cancellationToken);
         }
     }
@@ -97,18 +100,22 @@ public static class FrameCodec
         byte[] buffer,                 // Bufor, ktory musi byc wypelniony w 100%.
         CancellationToken cancellationToken) // Przerwanie operacji.
     {
-        // Offset = ile bajtow mamy juz zaladowanych do bufora.
+        // Offset NA START BUFORA
         int offset = 0;
 
         // Petla dziala dopoki nie wypelnimy calego bufora.
-        while (offset < buffer.Length)
+        while (offset < buffer.Length) //JESLI MNIEJSZY OD  ROZMIARU BUFORWA
         {
-            // Czytamy "reszte" brakujacego fragmentu.
+            // Czytamy 
             int read = await stream.ReadAsync(
-                buffer.AsMemory(offset, buffer.Length - offset),
+                
+                buffer.AsMemory(offset, buffer.Length - offset),//Pozwala na czytanie do wycinka bufora 
+                //bez kopiowania danych i bez alokowania nowej pamięci w RAM.
+
                 cancellationToken);
 
-            // ReadAsync == 0 oznacza zamkniety strumien (EOF) przed koncem ramki.
+            // ReadAsync == 0 .NET zwrot 0 z metody ReadAsync oznacza tylko jedno: 
+            // druga strona zamknęła połączenie (EOF - End Of File / Socket Gracefully Closed)
             if (read == 0)
             {
                 throw new EndOfStreamException(
@@ -120,3 +127,6 @@ public static class FrameCodec
         }
     }
 }
+
+//02 00 | 02 00 00 00 | 6F 73
+//type    length=2      "os.HOSTNAME WAHTEVER"

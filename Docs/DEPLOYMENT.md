@@ -10,7 +10,8 @@ Use it for one server + one agent first, then repeat the Agent section for more 
 - Windows machine(s)
 - .NET SDK 8 installed
 - Repo cloned locally
-- Open server firewall port `50001` (Agent TCP/TLS)
+- Open server firewall port `50001` (Agent TCP/TLS)  
+  - New-NetFirewallRule -DisplayName "StatMaster Agent 50001" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 50001 -Profile Any
 - Optional: open web UI port if you expose UI remotely
 
 ---
@@ -61,6 +62,8 @@ Expected files:
 
 ---
 
+
+
 ## 3) Configure server (`StatMaster.Server`)
 
 File: `src/StatMaster.Server/appsettings.json`
@@ -87,6 +90,8 @@ dotnet run --project .\src\StatMaster.Server
 
 ---
 
+
+
 ## 4) Trust server cert on agent PC
 
 Copy this file from server to each agent PC:
@@ -100,6 +105,8 @@ Import-Certificate -FilePath "C:\Path\statmaster-server.cer" -CertStoreLocation 
 ```
 
 ---
+
+
 
 ## 5) Configure agent (`StatMaster.Agent`)
 
@@ -120,21 +127,6 @@ File: `src/StatMaster.Agent/appsettings.json`
 }
 ```
 
-### Same PC (local test only)
-
-```json
-{
-  "Agent": {
-    "ServerHost": "127.0.0.1",
-    "ServerPort": 50001,
-    "AgentId": "AGENT-01",
-    "Token": "CHANGE_ME_SHARED_TOKEN",
-    "TlsTargetHost": "127.0.0.1",
-    "ReconnectDelaySeconds": 5
-  }
-}
-```
-
 Rules:
 
 - `ServerHost` = where agent connects (IP or DNS)
@@ -150,13 +142,17 @@ dotnet run --project .\src\StatMaster.Agent
 
 ---
 
+
+
 ## 6) First UI login
 
-- Open: `http://127.0.0.1:50001` (local UI)
+- Open: `http://localhost:5101`(local UI)
 - Default: `admin / admin`
 - First login forces password change
 
 ---
+
+
 
 ## 7) Verification checklist
 
@@ -166,6 +162,8 @@ dotnet run --project .\src\StatMaster.Agent
 4. Dashboard shows agent and latest metrics.
 
 ---
+
+
 
 ## 8) Scale to more PCs
 
@@ -178,6 +176,8 @@ Repeat only agent steps on each additional PC:
 Server config stays the same.
 
 ---
+
+
 
 ## 9) Common deployment mistakes
 

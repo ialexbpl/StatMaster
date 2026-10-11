@@ -11,16 +11,19 @@ public sealed class AgentRuntimeOptions
     public string? TlsTargetHost { get; set; }
     public int ReconnectDelaySeconds { get; set; } = 5;
 
-    public static AgentRuntimeOptions Load(string[] args)
+                                    //load tutaj laduje to pierwsze laduje z cli jesli uruchomie z innym configiem
+    public static AgentRuntimeOptions Load(string[] args)// loading arguments from the command line to override the configuration file 
     {
-        var options = new AgentRuntimeOptions();
-        string configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
-        if (File.Exists(configPath))
+        var options = new AgentRuntimeOptions();//tworzymy instancje AgentRuntimeOptions jak nie ma argumentow to uzyjemy default values
+        string configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");//path to the configuration file
+        if (File.Exists(configPath))//jesli plik exists to parse it
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(configPath));
-            if (document.RootElement.TryGetProperty("Agent", out var agent))
-            {
-                options.ServerHost = ReadString(agent, "ServerHost") ?? options.ServerHost;
+            using var document = JsonDocument.Parse(File.ReadAllText(configPath)); //robie tu obiekt documentc i czytam TEMPORARY!
+            if (document.RootElement.TryGetProperty("Agent", out var agent)) //NAGLOWEK SEKCJI
+            
+            { //ZAPIS do options     //czytamy  //pod agent stringa serverhost i zapisujemy do options.ServerHost
+                options.ServerHost = ReadString(agent, "ServerHost") ?? options.ServerHost; 
+                
                 options.ServerPort = ReadInt(agent, "ServerPort") ?? options.ServerPort;
                 options.AgentId = ReadString(agent, "AgentId") ?? options.AgentId;
                 options.Token = ReadString(agent, "Token") ?? options.Token;
@@ -28,13 +31,6 @@ public sealed class AgentRuntimeOptions
                 options.ReconnectDelaySeconds = ReadInt(agent, "ReconnectDelaySeconds") ?? options.ReconnectDelaySeconds;
             }
         }
-
-        // CLI override for quick local tests:
-        // dotnet run --project src/StatMaster.Agent -- 10.0.0.5 50001
-        if (args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]))
-            options.ServerHost = args[0];
-        if (args.Length > 1 && int.TryParse(args[1], out var cliPort))
-            options.ServerPort = cliPort;
 
         options.ReconnectDelaySeconds = Math.Max(1, options.ReconnectDelaySeconds);
         options.TlsTargetHost = string.IsNullOrWhiteSpace(options.TlsTargetHost)

@@ -1,4 +1,8 @@
 namespace StatMaster.Server;
+
+//model to kontrakt danych opisuje u mnie tylko jedna metryka tutaj hostnamenp 
+
+// pomsylmy mam obiekt i to jest metryka dla niej robimy strukture danych 
 public sealed class MetricModel
 {
     public required string Key { get; init; }          // np. system.hostname

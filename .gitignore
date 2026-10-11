@@ -100,3 +100,5 @@ statmaster.db-shm
 statmaster-dev.pfx
 statmaster-server.cer
 statmaster-server.pfx
+LISTNER.md
+.cursor/
