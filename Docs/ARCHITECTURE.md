@@ -197,7 +197,7 @@ Słownik `_sessions` (`ConcurrentDictionary<string, CancellationTokenSource>`):
 - ten sam `AgentId` drugi raz → `ReplaceSession` anuluje starą sesję
 - `RequestReboot(agentId)` działa tylko gdy klucz jest w `_sessions` (agent online)
 
-Dwa agenty = dwa różne `AgentId` w ich `appsettings.json`. Ten sam ID = jedna żywa sesja.
+`AgentId` = nazwa hosta (`Environment.MachineName`), nie jest w `appsettings.json`. Dwa PC = dwie różne nazwy hosta. Ten sam ID = jedna żywa sesja.
 
 Na **jednym** strumieniu klucze idą **sekwencyjnie** (`QueryMetricsAsync` to pętla `foreach`). Nie ma multiplexu Asków na jednej sesji.
 
@@ -347,7 +347,7 @@ Interwał skryptów w UI **nie jest nadpisywany** z JSON przy restarcie serwera 
 
 Tylko `src/StatMaster.Agent/appsettings.json` na tej stacji:
 
-- unikalny `AgentId`
+- unikalna nazwa komputera (staje sie `AgentId`, nie wpisuje sie jej w config)
 - ten sam `Token` co `Server:ExpectedToken`
 - `ServerHost` = osiągalny IP/DNS serwera
 - `TlsTargetHost` = SAN/CN z certyfikatu (np. IP z SAN albo `statmaster.local`)

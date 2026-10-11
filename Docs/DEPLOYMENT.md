@@ -119,7 +119,6 @@ File: `src/StatMaster.Agent/appsettings.json`
   "Agent": {
     "ServerHost": "172.20.10.3",
     "ServerPort": 50001,
-    "AgentId": "AGENT-01",
     "Token": "CHANGE_ME_SHARED_TOKEN",
     "TlsTargetHost": "172.20.10.3",
     "ReconnectDelaySeconds": 5
@@ -133,6 +132,7 @@ Rules:
 - `TlsTargetHost` = certificate name in SAN/CN (must match cert)
 - `Token` = must match server `ExpectedToken`
 - For IP-only setup, set `ServerHost` and `TlsTargetHost` to the same server IP.
+- `AgentId` is not configured: the agent sends its Windows computer name (`Environment.MachineName`). Each PC must have a unique computer name.
 
 Start agent:
 
@@ -171,7 +171,7 @@ Repeat only agent steps on each additional PC:
 
 - trust `statmaster-server.cer`
 - set server host/port/token/tls target
-- assign unique `AgentId` (`AGENT-02`, `AGENT-03`, ...)
+- make sure the computer name is unique (it becomes the `AgentId`; cloned images need a new name, e.g. via Sysprep)
 
 Server config stays the same.
 
@@ -186,4 +186,6 @@ Server config stays the same.
 - Agent PC did not import cert to Trusted Root.
 - `ServerPort` blocked by firewall.
 - Token mismatch between server and agent.
+- Two PCs with the same computer name: they replace each other's session every `ReconnectDelaySeconds`.
+- After renaming a PC (or upgrading from config `AgentId`), the agent appears as a new device; old samples stay under the old ID.
 
