@@ -6,7 +6,7 @@ public sealed class AgentRuntimeOptions
 {
     public string ServerHost { get; set; } = "127.0.0.1";
     public int ServerPort { get; set; } = 50001;
-    public string AgentId { get; set; } = "AGENT-01";
+    public string AgentId { get; set; } = "AGENT";
     public string Token { get; set; } = "dev-token";
     public string? TlsTargetHost { get; set; }
     public int ReconnectDelaySeconds { get; set; } = 5;
