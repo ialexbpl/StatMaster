@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 
 namespace StatMaster.Server;
@@ -7,6 +8,8 @@ namespace StatMaster.Server;
 public sealed class MetricScheduler
 {
     public const string RebootKey = "system.reboot";
+    private static readonly TimeSpan ConfigRefreshInterval = TimeSpan.FromSeconds(10); //co ile przeladowujemy katalog metryk z DB
+    private static readonly TimeSpan MaxIdleWait = TimeSpan.FromSeconds(1); //najdluzszy sen petli, zeby restart z panelu nie czekal dluzej niz 1 s
     private readonly MetricQueryService _queryService; //dependency injection czyli robie obiekt/instancja _queryService i wstrzykuje mu metode QueryMetricAsync
     private readonly IDbContextFactory<StatMasterDbContext> _dbFactory;
     private readonly AgentListener _listener;
@@ -33,13 +36,15 @@ public sealed class MetricScheduler
     {
         var groups = BuildGroups(items); //WERE BUILDING A GROUP OF METRICS FOR EACH INTERVAL but this is a variable
 
-        var nextRun = groups.Keys.ToDictionary(k => k, _ => DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2)));//slownik di trzymania czasukiedy nastepna runda
-        var nextConfigRefreshAt = DateTimeOffset.MinValue; //czas kiedy nastepny raz bedzie odpytywac konfiguracje
+        var clock = Stopwatch.StartNew(); //zegar monotoniczny: liczy czas od startu sesji, zmiana godziny w Windows go nie rusza
+        var nextRun = groups.Keys.ToDictionary(k => k, _ => TimeSpan.Zero);//slownik terminow nastepnej rundy (czas od startu sesji)
+        var nextConfigRefreshAt = TimeSpan.Zero; //kiedy nastepny raz przeladowac konfiguracje
 
         while (!cancellationToken.IsCancellationRequested) //dopoki sesja nie jest anulowana
         {
-            DateTimeOffset now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2)); //pobieramy aktualny czas CEST dlatego ta dwojka
-            if (now >= nextConfigRefreshAt)
+            TimeSpan elapsed = clock.Elapsed; //ile minelo od startu sesji - tym odmierzamy interwaly
+            DateTimeOffset now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2)); //prawdziwa godzina CEST tylko do zapisu probek
+            if (elapsed >= nextConfigRefreshAt)
             {
                 var refreshed = ReloadItems(items); //pobieramy liste metryk z bazy danych
                 var rebuilt = BuildGroups(refreshed); //budujemy grupy metryk dla każdego odstepu czasu
@@ -48,7 +53,7 @@ public sealed class MetricScheduler
                     foreach (int interval in rebuilt.Keys)
                     {
                         if (!nextRun.ContainsKey(interval)) //jesli nie ma klucza w slowniku to dodajemy go
-                            nextRun[interval] = now;//dodajemy czas kiedy nastepny raz bedzie odpytywac metryki tek klucz
+                            nextRun[interval] = elapsed;//nowa grupa odpytywana od razu
                     }
 
                     foreach (int stale in nextRun.Keys.Except(rebuilt.Keys).ToList())//usuwamy klucz ktory zniknal z grupy
@@ -57,7 +62,7 @@ public sealed class MetricScheduler
                     groups = rebuilt;
                 }
 
-                nextConfigRefreshAt = now.AddSeconds(10); //co 10 sekund bedzie odpytywac konfiguracjedodajemy 10 do noww
+                nextConfigRefreshAt = elapsed + ConfigRefreshInterval; //co 10 sekund przeladowanie konfiguracji
             }
 
             bool anyExecuted = false; //czy wykonalismy jakies zapytania flaga czy wykonalismy jakies zapytania 
@@ -71,37 +76,48 @@ public sealed class MetricScheduler
             }
 
 
-// tuttaj juz pytami metyki wg scheduler
+                // tuttaj juz pytami metyki wg scheduler
             foreach (var group in groups) //pętla po grupach metryk
             {
                 int intervalSeconds = group.Key; //pobieramy odstep czasu
                 string[] keys = group.Value; //pobieramy tablice kluczy metryk
 
 
-//sprawdzamy kazda sekune lepsza jest implementacja tiemra systemowego do ograniczenia odpytywan
-///!!!!!!!!!!!!!!!!!
-/// !!!!!!!!!!!!!!!!!!!!
-/// !!!!!!!!!!!!!!!1
-
-                if (now < nextRun[intervalSeconds]) //if time na to nie nadszedl
+                if (elapsed < nextRun[intervalSeconds]) //termin grupy jeszcze nie nadszedl
                     continue; //to przejdz do nastepnej grupy
 
-           //making a variable response from which i get responses from queryService 
+             //making a variable response from which i get responses from queryService 
                 var responses = await _queryService.QueryMetricsAsync(stream, keys, cancellationToken); //odpytujemy metryki wysyla batch kluczy do queryService kreci petle
                 MetricResponsePrinter.Print(responses); //wypisujemy odpowiedzi z responsprinterka
 
                 await SaveSamplesAsync(agentId, responses, now, cancellationToken); //zapisujemy probki metryk do SQLite (czas CEST)
 
-                nextRun[intervalSeconds] = now.AddSeconds(intervalSeconds); //zapisujemy czas kiedy nastepny raz bedzie odpytywac metryki
+                nextRun[intervalSeconds] = elapsed + TimeSpan.FromSeconds(intervalSeconds); //termin nastepnej rundy tej grupy
                 anyExecuted = true;
             }
 
             if (!anyExecuted)
-                await Task.Delay(250, cancellationToken); //krotka pauza 250ms dla cpu
+                await Task.Delay(GetIdleWait(nextRun, nextConfigRefreshAt, clock.Elapsed), cancellationToken); //spimy do najblizszego terminu (max 1 s)
                 //Jeśli w danym obrocie pętli żaden interwał nie nadszedł i nie było polecenia restartu (!anyExecuted),
                 //pętla while bez opóźnienia wykonałaby miliony pustych obrotów na sekundę (tzw. busy-waiting / wirująca pętla), 
                 // zużywając 100% jednego rdzenia procesora.
         }
+    }
+
+    //ile spac: do najblizszego terminu grupy albo odswiezenia konfiguracji, nie dluzej niz MaxIdleWait
+    private static TimeSpan GetIdleWait(IReadOnlyDictionary<int, TimeSpan> nextRun, TimeSpan nextConfigRefreshAt, TimeSpan elapsed)
+    {
+        TimeSpan earliest = nextConfigRefreshAt;
+        foreach (TimeSpan due in nextRun.Values)
+        {
+            if (due < earliest)
+                earliest = due;
+        }
+
+        TimeSpan wait = earliest - elapsed;
+        if (wait <= TimeSpan.Zero)
+            return TimeSpan.Zero;
+        return wait < MaxIdleWait ? wait : MaxIdleWait;
     }
 
     //metoda do zapisywania próbek metryk do bazy danych
