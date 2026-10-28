@@ -25,6 +25,8 @@ public sealed class AgentListener //class to listen for the agent and query the 
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _rebootRequests =
         new(StringComparer.OrdinalIgnoreCase);
+    //lock to prevent race condition when two threads try to replace the same session
+    private readonly object _replaceLock = new(); //serializuje ReplaceSession: sprawdzenie + wpis jako jedna operacja
 
     public bool RequestReboot(string agentId)   //reboot api 
     {
@@ -168,6 +170,7 @@ public sealed class AgentListener //class to listen for the agent and query the 
                 Console.WriteLine($"[Server] Hello accepted. agentId={agentId}"); //logujemy ze sesja zostala akceptowana
 
 //_______________cancelation token source inside handle session async_____________________________________
+
                 //serce cyklu zycia sesji agenta i sprzatanie zasobow
                 using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); //Tworzy powiązany token anulowania reaguje na zam srv i reczne przerwanie
                 ReplaceSession(agentId, sessionCts); //zastapiamy stara sesje nowa wstawiamy sessioncts do slownika _sessions pod kluczem adenta jesli agent taki jzu wislial to go usuwa
@@ -195,22 +198,27 @@ public sealed class AgentListener //class to listen for the agent and query the 
         }
     }
             //motoda pomocniccza zapobiega podwojne polaczenia jednego agneta 
-    private void ReplaceSession(string agentId, CancellationTokenSource sessionCts)
-    {     //Próbuje usunąć wpis dla danego agentId ze słownika _sessions dodatkowo Wyciąga stary obiekt (previous), który tam siedział
-        if (_sessions.TryRemove(agentId, out var previous)) 
+   private void ReplaceSession(string agentId, CancellationTokenSource sessionCts)
+    {
+        CancellationTokenSource? previous;
+        lock (_replaceLock) //tylko jeden watek naraz moze podmieniac sesje
         {
-            Console.WriteLine($"[Server] Replacing existing session for {agentId}");
-            previous.Cancel(); //anulujemy stary token i zakancza watek wracajac do polacenia nowego
+            _sessions.TryRemove(agentId, out previous);
+            _sessions[agentId] = sessionCts;
         }
 
-        _sessions[agentId] = sessionCts;
+        if (previous is not null) //Cancel poza lockiem: callbacki starej sesji nie dzialaja pod zamkiem
+        {
+            Console.WriteLine($"[Server] Replacing existing session for {agentId}");
+            try { previous.Cancel(); }
+            catch (ObjectDisposedException) { } //stara sesja skonczyla sie sama i zwolnila CTS
+        }
     }
     //motoda pomocniczazakonczenie sesji agenta
-    private void RemoveSession(string agentId, CancellationTokenSource sessionCts) //pobieramuy obiekt CancellationTokenSource ktory jest w slowniku pod kluczem agenta
-    {           //czy w słowniku pod kluczem agentId nadal znajduje się dokładnie ta sama sesja (ten sam obiekt w pamięci), 
-        if (_sessions.TryGetValue(agentId, out var current) && ReferenceEquals(current, sessionCts))  //jesli id sesji jest taki jak canecletion token source podaje
-            _sessions.TryRemove(agentId, out _);//to usuwamy sesje ze slownika _sessions
-    }
+   private void RemoveSession(string agentId, CancellationTokenSource sessionCts) //usuwa wpis tylko jesli pod kluczem nadal jest TA sama sesja
+{           //sprawdzenie klucz+wartosc i usuniecie w jednej atomowej operacji ConcurrentDictionary
+    _sessions.TryRemove(new KeyValuePair<string, CancellationTokenSource>(agentId, sessionCts));
+}
 
     private async Task UpsertAgentIpAsync(string agentId, string? ip, CancellationToken cancellationToken) //aktualizacja adresu ip agenta w bazie danych
     {
