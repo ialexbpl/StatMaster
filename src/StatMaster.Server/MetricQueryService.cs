@@ -101,7 +101,6 @@ public sealed class MetricQueryService
         }
 
         return results; //results sa po to bo uzywa tego ta metoda SaveSampleAsync itd
-         //MetricResponsePrinter.Print(responses)
     }
 }
 

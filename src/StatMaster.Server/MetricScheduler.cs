@@ -88,7 +88,6 @@ public sealed class MetricScheduler
 
              //making a variable response from which i get responses from queryService 
                 var responses = await _queryService.QueryMetricsAsync(stream, keys, cancellationToken); //odpytujemy metryki wysyla batch kluczy do queryService kreci petle
-                MetricResponsePrinter.Print(responses); //wypisujemy odpowiedzi z responsprinterka
 
                 await SaveSamplesAsync(agentId, responses, now, cancellationToken); //zapisujemy probki metryk do SQLite (czas CEST)
 
