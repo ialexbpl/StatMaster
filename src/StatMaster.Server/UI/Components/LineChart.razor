@@ -1,0 +1,219 @@
+@using System.Globalization
+@using StatMaster.Server.UI.Shared
+
+<div class="chart-shell @(Small ? "small" : string.Empty)">
+    @if (!string.IsNullOrWhiteSpace(YCaption))
+    {
+        <div class="chart-y-caption">@YCaption</div>
+    }
+    @if (Series.Count == 0)
+    {
+        <p class="muted chart-empty">No data in selected range.</p>
+    }
+    else
+    {
+        <div class="chart-plot">
+        <svg viewBox="0 0 @ChartWidth @Height" preserveAspectRatio="none">
+            <defs>
+                <linearGradient id="@GradientId" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="@Color" stop-opacity="0.28" />
+                    <stop offset="100%" stop-color="@Color" stop-opacity="0.03" />
+                </linearGradient>
+            </defs>
+            <g class="chart-grid">
+                @for (int i = 0; i <= GridLines; i++)
+                {
+                    var y = Format(Math.Min(i * Height / (double)GridLines, Height - 1));
+                    <line x1="0" y1="@y" x2="@ChartWidth" y2="@y"></line>
+                }
+            </g>
+            @foreach (var marker in Markers)
+            {
+                if (marker.Index < 0 || marker.Index >= Series.Count)
+                    continue;
+                var x = Format(XAt(marker.Index));
+                <line class="chart-marker" x1="@x" y1="0" x2="@x" y2="@Height"><title>@marker.Title</title></line>
+            }
+            @foreach (var segment in BuildSegments())
+            {
+                <polygon points="@BuildAreaPolygon(segment)" fill="url(#@GradientId)"></polygon>
+                <polyline class="chart-line" fill="none" style="stroke:@Color" points="@BuildPolyline(segment)"></polyline>
+            }
+        </svg>
+            @* HTML overlay: SVG is stretched (preserveAspectRatio="none") and would distort labels. *@
+            <div class="chart-hover-layer">
+                @for (int i = 0; i < Series.Count; i++)
+                {
+                    var zone = HoverZone(i);
+                    double pointX = XAt(i) / ChartWidth * 100d;
+                    double offsetInZone = zone.Width <= 0 ? 50 : (pointX - zone.Left) / zone.Width * 100d;
+                    double pointY = YAt(Series.Values[i]) / Height * 100d;
+                    string tipSide = pointX > TipFlipPercent ? "tip-left" : "tip-right";
+
+                    <div class="chart-hover-zone" style="left:@Format(zone.Left)%;width:@Format(zone.Width)%">
+                        <span class="chart-hover-line" style="left:@Format(offsetInZone)%"></span>
+                        <span class="chart-hover-dot" style="left:@Format(offsetInZone)%;top:@Format(pointY)%;background:@Color"></span>
+                        <span class="chart-hover-tip @tipSide" style="left:@Format(offsetInZone)%">
+                            <strong>@FormatValue(Series.Values[i])</strong>
+                            <span>@UiTime.FormatChart(Series.Times[i], LabelFormat)</span>
+                            @foreach (var marker in Markers.Where(m => m.Index == i))
+                            {
+                                <span class="chart-hover-marker">@marker.Title</span>
+                            }
+                        </span>
+                    </div>
+                }
+            </div>
+        </div>
+        <div class="chart-axis-labels">
+            @foreach (var label in BuildTimeLabels())
+            {
+                <span>@label</span>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ChartSeries Series { get; set; } = ChartSeries.Empty;
+    [Parameter, EditorRequired] public string GradientId { get; set; } = string.Empty;
+    [Parameter] public double YMax { get; set; } = 100;
+    [Parameter] public string Color { get; set; } = "#4ea1ff";
+    [Parameter] public int Height { get; set; } = 260;
+    [Parameter] public bool Small { get; set; }
+    [Parameter] public string? YCaption { get; set; }
+    [Parameter] public string LabelFormat { get; set; } = "HH:mm";
+    [Parameter] public IReadOnlyList<ChartMarker> Markers { get; set; } = Array.Empty<ChartMarker>();
+    [Parameter] public string Unit { get; set; } = "%";
+    [Parameter] public string ValueFormat { get; set; } = "0.#";
+    /// <summary>Break the line when gap between points exceeds this × median step (and at least MinGap).</summary>
+    [Parameter] public double GapFactor { get; set; } = 3;
+    [Parameter] public TimeSpan MinGap { get; set; } = TimeSpan.FromMinutes(2);
+
+    private const int ChartWidth = 1000;
+    private const double TipFlipPercent = 70;
+    private const int GridLines = 4;
+    private const int LabelCount = 8;
+
+    private DateTimeOffset RangeStart => Series.Times[0];
+    private DateTimeOffset RangeEnd => Series.Times[^1];
+
+    private double SpanMs =>
+        Math.Max(1, (RangeEnd - RangeStart).TotalMilliseconds);
+
+    private double XAt(int index) => XAtTime(Series.Times[index]);
+
+    private double XAtTime(DateTimeOffset time)
+    {
+        if (Series.Count <= 1)
+            return 0;
+        return (time - RangeStart).TotalMilliseconds / SpanMs * ChartWidth;
+    }
+
+    private double YAt(double value)
+    {
+        double max = YMax > 0 ? YMax : 1;
+        return Height - (Math.Clamp(value / max, 0, 1) * Height);
+    }
+
+    private TimeSpan GapLimit()
+    {
+        if (Series.Count < 2)
+            return TimeSpan.MaxValue;
+
+        var deltas = new List<double>(Series.Count - 1);
+        for (int i = 1; i < Series.Count; i++)
+        {
+            double ms = (Series.Times[i] - Series.Times[i - 1]).TotalMilliseconds;
+            if (ms > 0)
+                deltas.Add(ms);
+        }
+
+        if (deltas.Count == 0)
+            return MinGap;
+
+        deltas.Sort();
+        double median = deltas[deltas.Count / 2];
+        var fromMedian = TimeSpan.FromMilliseconds(median * GapFactor);
+        return fromMedian > MinGap ? fromMedian : MinGap;
+    }
+
+    private IReadOnlyList<(int Start, int End)> BuildSegments()
+    {
+        if (Series.Count == 0)
+            return Array.Empty<(int, int)>();
+
+        var gapLimit = GapLimit();
+        var segments = new List<(int, int)>();
+        int start = 0;
+        for (int i = 1; i < Series.Count; i++)
+        {
+            if (Series.Times[i] - Series.Times[i - 1] <= gapLimit)
+                continue;
+            segments.Add((start, i - 1));
+            start = i;
+        }
+        segments.Add((start, Series.Count - 1));
+        return segments;
+    }
+
+    private string BuildPolyline((int Start, int End) segment)
+    {
+        if (segment.Start == segment.End)
+        {
+            var x = Format(XAt(segment.Start));
+            var y = Format(YAt(Series.Values[segment.Start]));
+            return $"{x},{y}";
+        }
+
+        var parts = new List<string>(segment.End - segment.Start + 1);
+        for (int i = segment.Start; i <= segment.End; i++)
+            parts.Add($"{Format(XAt(i))},{Format(YAt(Series.Values[i]))}");
+        return string.Join(" ", parts);
+    }
+
+    private string BuildAreaPolygon((int Start, int End) segment)
+    {
+        double x0 = XAt(segment.Start);
+        double x1 = XAt(segment.End);
+        return $"{Format(x0)},{Height} {BuildPolyline(segment)} {Format(x1)},{Height}";
+    }
+
+    private (double Left, double Width) HoverZone(int index)
+    {
+        double x = XAt(index);
+        double leftEdge = index == 0 ? 0 : (XAt(index - 1) + x) / 2d;
+        double rightEdge = index == Series.Count - 1 ? ChartWidth : (x + XAt(index + 1)) / 2d;
+        double leftPct = leftEdge / ChartWidth * 100d;
+        double widthPct = Math.Max(0.15, (rightEdge - leftEdge) / ChartWidth * 100d);
+        return (leftPct, widthPct);
+    }
+
+    private IReadOnlyList<string> BuildTimeLabels()
+    {
+        var times = Series.Times;
+        if (times.Count == 1)
+            return new[] { UiTime.FormatChart(times[0], LabelFormat) };
+
+        // Evenly along the *time* axis (not index), so sparse ranges still look honest.
+        var labels = new List<string>(LabelCount);
+        var span = RangeEnd - RangeStart;
+        for (int i = 0; i < LabelCount; i++)
+        {
+            var t = RangeStart + TimeSpan.FromTicks(span.Ticks * i / (LabelCount - 1));
+            labels.Add(UiTime.FormatChart(t, LabelFormat));
+        }
+        return labels;
+    }
+
+    private string FormatValue(double value)
+    {
+        string number = value.ToString(ValueFormat, CultureInfo.InvariantCulture);
+        return string.IsNullOrEmpty(Unit) ? number : $"{number} {Unit}";
+    }
+
+    private static string Format(double value)
+    {
+        return value.ToString("0.##", CultureInfo.InvariantCulture);
+    }
+}

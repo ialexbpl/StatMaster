@@ -48,61 +48,23 @@
 
 <section class="card chart-card">
     <h4>CPU Usage Over Time</h4>
-    <div class="chart-shell">
-        <svg viewBox="0 0 1000 260" preserveAspectRatio="none">
-            <defs>
-                <linearGradient id="cpuArea" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#3f8cff" stop-opacity="0.28" />
-                    <stop offset="100%" stop-color="#3f8cff" stop-opacity="0.03" />
-                </linearGradient>
-            </defs>
-            <g class="chart-grid">
-                <line x1="0" y1="0" x2="1000" y2="0"></line>
-                <line x1="0" y1="65" x2="1000" y2="65"></line>
-                <line x1="0" y1="130" x2="1000" y2="130"></line>
-                <line x1="0" y1="195" x2="1000" y2="195"></line>
-                <line x1="0" y1="259" x2="1000" y2="259"></line>
-            </g>
-            <polygon points="@BuildAreaPolygon(_cpuPoints)" fill="url(#cpuArea)"></polygon>
-            <polyline class="cpu-line" points="@BuildPolyline(_cpuPoints)"></polyline>
-        </svg>
-        <div class="chart-axis-labels">
-            @foreach (var label in _cpuTimeLabels)
-            {
-                <span>@label</span>
-            }
-        </div>
-    </div>
+    <LineChart Series="_cpuSeries" GradientId="cpuArea" Color="#4ea1ff" YCaption="0–100 %" LabelFormat="@_labelFormat" />
+</section>
+
+<section class="card chart-card">
+    <h4>Availability</h4>
+    <p class="muted">
+        Online: @(_activity.AvailabilityPercent?.ToString("0.#") ?? "-")%
+        · Samples: @_activity.TotalSamples
+        · Metric errors: @_activity.TotalErrors
+    </p>
+    <ActivityTimeline Timeline="_activity" LabelFormat="@_labelFormat" />
 </section>
 
 <div class="metrics-visual-grid">
     <div class="card compact-chart-card">
         <h4>RAM Usage</h4>
-        <div class="chart-shell small">
-            <svg viewBox="0 0 1000 220" preserveAspectRatio="none">
-                <defs>
-                    <linearGradient id="ramArea" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#a778ff" stop-opacity="0.28" />
-                        <stop offset="100%" stop-color="#a778ff" stop-opacity="0.02" />
-                    </linearGradient>
-                </defs>
-                <g class="chart-grid">
-                    <line x1="0" y1="0" x2="1000" y2="0"></line>
-                    <line x1="0" y1="55" x2="1000" y2="55"></line>
-                    <line x1="0" y1="110" x2="1000" y2="110"></line>
-                    <line x1="0" y1="165" x2="1000" y2="165"></line>
-                    <line x1="0" y1="219" x2="1000" y2="219"></line>
-                </g>
-                <polygon points="@BuildAreaPolygon(_ramPoints, 220)" fill="url(#ramArea)"></polygon>
-                <polyline class="ram-line" points="@BuildPolyline(_ramPoints, 1000, 220)"></polyline>
-            </svg>
-            <div class="chart-axis-labels">
-                @foreach (var label in _ramTimeLabels)
-                {
-                    <span>@label</span>
-                }
-            </div>
-        </div>
+        <LineChart Series="_ramSeries" GradientId="ramArea" Color="#a778ff" Height="220" Small="true" YCaption="0–100 %" LabelFormat="@_labelFormat" />
         <p class="muted">Used: @GetMetricValue("ram.used.mb") MB</p>
         <p class="muted">Total: @GetMetricValue("ram.total.mb") MB</p>
         <p class="muted">RAM: @GetRamUsedPercent().ToString("0.#")%</p>
@@ -116,6 +78,32 @@
             </div>
         </div>
         <p class="disk-meta">@GetDiskUsedGb().ToString("0.##") GB / @GetMetricValue("disk.total.gb") GB</p>
+    </div>
+
+    <div class="card compact-chart-card">
+        <h4>Disk Usage Over Time</h4>
+        <LineChart Series="_diskUsedSeries" GradientId="diskArea" Color="#d8a126" Height="220" Small="true" YCaption="used, 0–100 %" LabelFormat="@_labelFormat" />
+    </div>
+
+    @if (_customDiskSeries.Count > 0)
+    {
+        <div class="card compact-chart-card">
+            <h4>Free Space C: (script)</h4>
+            <LineChart Series="_customDiskSeries" GradientId="customDiskArea" Color="#3fb950" Height="220" Small="true"
+                       YMax="_customDiskYMax" Unit="GB" ValueFormat="0.##" YCaption="@($"free GB, 0–{_customDiskYMax:0} GB")" LabelFormat="@_labelFormat" />
+        </div>
+    }
+
+    <div class="card compact-chart-card">
+        <h4>Uptime</h4>
+        <LineChart Series="_uptimeSeries" GradientId="uptimeArea" Color="#58a6ff" Height="220" Small="true"
+                   YMax="_uptimeYMax" Unit="h" ValueFormat="0.##" YCaption="@($"hours, 0–{_uptimeYMax:0} h · red line = reboot")"
+                   Markers="_rebootMarkers" LabelFormat="@_labelFormat" />
+        <p class="muted">Reboots in range: @_rebootMarkers.Count</p>
+        @foreach (var reboot in _rebootMarkers)
+        {
+            <p class="muted">@reboot.Title</p>
+        }
     </div>
 </div>
 
@@ -217,13 +205,17 @@
 
     private AgentSummaryDto? _agent;
     private IReadOnlyList<LatestMetricDto> _latest = Array.Empty<LatestMetricDto>();
-    private IReadOnlyList<MetricPointDto> _cpuHistory = Array.Empty<MetricPointDto>();
-    private IReadOnlyList<MetricPointDto> _ramHistory = Array.Empty<MetricPointDto>();
     private string _error = string.Empty;
-    private IReadOnlyList<double> _cpuPoints = Array.Empty<double>();
-    private IReadOnlyList<double> _ramPoints = Array.Empty<double>();
-    private IReadOnlyList<string> _cpuTimeLabels = Array.Empty<string>();
-    private IReadOnlyList<string> _ramTimeLabels = Array.Empty<string>();
+    private string _labelFormat = ShortRangeLabelFormat;
+    private ChartSeries _cpuSeries = ChartSeries.Empty;
+    private ChartSeries _ramSeries = ChartSeries.Empty;
+    private ChartSeries _diskUsedSeries = ChartSeries.Empty;
+    private ChartSeries _customDiskSeries = ChartSeries.Empty;
+    private ChartSeries _uptimeSeries = ChartSeries.Empty;
+    private double _customDiskYMax = 1;
+    private double _uptimeYMax = 1;
+    private IReadOnlyList<ChartMarker> _rebootMarkers = Array.Empty<ChartMarker>();
+    private ActivityTimelineDto _activity = new();
     private IReadOnlyList<CustomMetricSettingDto> _customSettings = Array.Empty<CustomMetricSettingDto>();
 
     private static readonly (string Label, int Minutes)[] _ranges =
@@ -246,15 +238,29 @@
         {
             _error = string.Empty;
             int selectedMinutes = SelectedMinutes;
-            int historyLimit = ResolveHistoryLimit(selectedMinutes);
             _agent = await DashboardReadService.GetAgentByIdAsync(id);
             _latest = await DashboardReadService.GetLatestMetricsAsync(id);
-            _cpuHistory = await DashboardReadService.GetMetricHistoryAsync(id, "cpu.usage.percent", selectedMinutes, historyLimit);
-            _ramHistory = await DashboardReadService.GetMetricHistoryAsync(id, "ram.used.mb", selectedMinutes, historyLimit);
-            _cpuPoints = ToPercentSeries(_cpuHistory, 100);
-            _ramPoints = ToPercentSeries(_ramHistory, GetMetricDouble("ram.total.mb"));
-            _cpuTimeLabels = BuildTimeLabels(_cpuHistory, 8);
-            _ramTimeLabels = BuildTimeLabels(_ramHistory, 8);
+            _labelFormat = selectedMinutes > MinutesPerDay ? LongRangeLabelFormat : ShortRangeLabelFormat;
+
+            double ramTotal = GetMetricDouble("ram.total.mb");
+            double diskTotal = GetMetricDouble("disk.total.gb");
+
+            _cpuSeries = BuildSeries(await LoadHistoryAsync("cpu.usage.percent", selectedMinutes), ParseNumber);
+            _ramSeries = ramTotal > 0
+                ? BuildSeries(await LoadHistoryAsync("ram.used.mb", selectedMinutes), text => ParseNumber(text) / ramTotal * 100d)
+                : ChartSeries.Empty;
+            _diskUsedSeries = diskTotal > 0
+                ? BuildSeries(await LoadHistoryAsync("disk.free.gb", selectedMinutes), text => (diskTotal - ParseNumber(text)) / diskTotal * 100d)
+                : ChartSeries.Empty;
+
+            _customDiskSeries = BuildSeries(await LoadHistoryAsync("custom.disk.c.free.gb", selectedMinutes), ParseNumber);
+            _customDiskYMax = Math.Max(diskTotal, MaxOrOne(_customDiskSeries) * YHeadroom);
+
+            _uptimeSeries = BuildSeries(await LoadHistoryAsync("system.uptime", selectedMinutes), ParseUptimeHours);
+            _uptimeYMax = MaxOrOne(_uptimeSeries) * YHeadroom;
+            _rebootMarkers = DetectReboots(_uptimeSeries);
+
+            _activity = await DashboardReadService.GetActivityTimelineAsync(id, selectedMinutes);
             _customSettings = await DashboardReadService.GetCustomMetricSettingsAsync();
         }
         catch (Exception ex)
@@ -346,90 +352,78 @@
         return $"width: {percentText}%;";
     }
 
-    private static IReadOnlyList<double> ToPercentSeries(IReadOnlyList<MetricPointDto> source, double denominator)
+    private Task<IReadOnlyList<MetricPointDto>> LoadHistoryAsync(string key, int minutes)
     {
-        if (source.Count == 0 || denominator <= 0)
-            return Array.Empty<double>();
+        return DashboardReadService.GetMetricHistoryAsync(id, key, minutes, ChartMaxPoints);
+    }
 
-        var points = new List<double>(source.Count);
+    private static ChartSeries BuildSeries(IReadOnlyList<MetricPointDto> source, Func<string, double?> valueSelector)
+    {
+        var times = new List<DateTimeOffset>(source.Count);
+        var values = new List<double>(source.Count);
+
         foreach (var item in source)
         {
             if (item.IsError || string.IsNullOrWhiteSpace(item.ValueText))
                 continue;
 
-            if (!double.TryParse(item.ValueText, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var numeric))
+            double? value = valueSelector(item.ValueText);
+            if (value is null || double.IsNaN(value.Value) || double.IsInfinity(value.Value))
                 continue;
 
-            var percent = Math.Clamp(numeric / denominator * 100d, 0, 100);
-            points.Add(percent);
+            times.Add(item.CapturedAt);
+            values.Add(value.Value);
         }
 
-        return points;
+        return new ChartSeries(times, values);
     }
 
-    private static IReadOnlyList<string> BuildTimeLabels(IReadOnlyList<MetricPointDto> source, int count)
+    private static double? ParseNumber(string text)
     {
-        if (source.Count == 0 || count <= 0)
-            return Array.Empty<string>();
+        return double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value)
+            ? value
+            : null;
+    }
 
-        if (source.Count <= count)
-            return source.Select(x => x.CapturedAt.ToString("hh:mm tt")).ToList();
+    // Agent format: "{days}d {hours}h {minutes}m" (MetricRegistry.GetSystemUptime).
+    private static double? ParseUptimeHours(string text)
+    {
+        var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 3
+            || !int.TryParse(parts[0].TrimEnd('d'), out var days)
+            || !int.TryParse(parts[1].TrimEnd('h'), out var hours)
+            || !int.TryParse(parts[2].TrimEnd('m'), out var minutes))
+            return null;
 
-        var labels = new List<string>(count);
-        for (int i = 0; i < count; i++)
+        return new TimeSpan(days, hours, minutes, 0).TotalHours;
+    }
+
+    // Uptime only grows while the PC runs, so any drop between consecutive points means a reboot.
+    private static IReadOnlyList<ChartMarker> DetectReboots(ChartSeries uptime)
+    {
+        var markers = new List<ChartMarker>();
+        for (int i = 1; i < uptime.Count; i++)
         {
-            var idx = (int)Math.Round(i * (source.Count - 1d) / (count - 1d));
-            labels.Add(source[idx].CapturedAt.ToString("hh:mm tt"));
+            if (uptime.Values[i] >= uptime.Values[i - 1])
+                continue;
+
+            var rebootAt = uptime.Times[i] - TimeSpan.FromHours(uptime.Values[i]);
+            markers.Add(new ChartMarker(i, $"Reboot ~ {UiTime.Format(rebootAt)}"));
         }
-        return labels;
+        return markers;
     }
 
-    private static string BuildPolyline(IReadOnlyList<double> points, int width = 1000, int height = 260)
+    private static double MaxOrOne(ChartSeries series)
     {
-        if (points.Count == 0)
-            return string.Empty;
-
-        if (points.Count == 1)
-        {
-            var y = height - (points[0] / 100d * height);
-            return string.Format(
-                System.Globalization.CultureInfo.InvariantCulture,
-                "0,{0:0.##} {1},{0:0.##}",
-                y,
-                width);
-        }
-
-        var segments = new List<string>(points.Count);
-        for (int i = 0; i < points.Count; i++)
-        {
-            var x = i * (width / (double)(points.Count - 1));
-            var y = height - (points[i] / 100d * height);
-            segments.Add(string.Format(
-                System.Globalization.CultureInfo.InvariantCulture,
-                "{0:0.##},{1:0.##}",
-                x,
-                y));
-        }
-
-        return string.Join(" ", segments);
+        return series.Count == 0 ? 1 : Math.Max(1, series.Values.Max());
     }
 
-    private static string BuildAreaPolygon(IReadOnlyList<double> points, int height = 260)
-    {
-        if (points.Count == 0)
-            return string.Empty;
-
-        var line = BuildPolyline(points, 1000, height);
-        return $"0,{height} {line} 1000,{height}";
-    }
-
-    private static int ResolveHistoryLimit(int minutes)
-    {
-        // CPU/RAM are collected roughly every 30 seconds, so ~2 points/minute.
-        // Add a small buffer and cap for safety.
-        int estimatedPoints = (minutes * 2) + 30;
-        return Math.Clamp(estimatedPoints, 120, 5000);
-    }
+    // Upper bound of points per chart; longer ranges are averaged server-side into this many buckets.
+    private const int ChartMaxPoints = 300;
+    private const int MinutesPerDay = 1440;
+    private const double YHeadroom = 1.1;
+    private const string ShortRangeLabelFormat = "HH:mm";
+    private const string LongRangeLabelFormat = "dd.MM HH:mm";
 
     private string GetRangeClass(int minutes)
     {

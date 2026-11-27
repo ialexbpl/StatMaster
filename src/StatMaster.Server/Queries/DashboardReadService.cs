@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using StatMaster.Server.Contracts;
 
@@ -36,7 +37,7 @@ public sealed class DashboardReadService
 
         var lastSeenMap = latestSamples.ToDictionary(x => x.AgentId, x => x.CapturedAtUtc);
         var now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2));
-        var onlineThreshold = now.AddMinutes(-2);
+        var onlineThreshold = now - OnlineWindow;
 
         var targetMap = targets.ToDictionary(t => t.AgentId, StringComparer.OrdinalIgnoreCase);
         var observedAgentIds = latestByAgent.Select(x => x.AgentId);
@@ -134,27 +135,25 @@ public sealed class DashboardReadService
         int limit = 1000,
         CancellationToken ct = default)
     {
-        minutes = Math.Clamp(minutes, 1, 30 * 24 * 60);
-        limit = Math.Clamp(limit, 1, 5000);
+        minutes = Math.Clamp(minutes, 1, MaxHistoryMinutes);
+        limit = Math.Clamp(limit, 1, MaxHistoryPoints);
 
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
-        var from = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2)).AddMinutes(-minutes);
+        var to = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2));
+        var from = to.AddMinutes(-minutes);
+        var bucketWidth = TimeSpan.FromTicks(Math.Max(1, (to - from).Ticks / limit));
 
-        // SQLite + DateTimeOffset in WHERE/ORDER BY can behave inconsistently.
-        // We load a bounded recent set and apply precise time filtering in memory.
-        var rows = await db.MetricSamples
+        var buckets = new HistoryBucket?[limit];
+        var rawPoints = new List<MetricPointDto>();
+
+        // SQLite cannot filter/sort DateTimeOffset in SQL, so rows are streamed newest-first by Id
+        // and the stream stops at the first sample older than the range start.
+        var rows = db.MetricSamples
             .AsNoTracking()
             .Where(x => x.AgentId == agentId)
             .Where(x => x.MetricKey == key)
             .OrderByDescending(x => x.Id)
-            .Take(5000)
-            .ToListAsync(ct);
-
-        return rows
-            .Where(x => x.CapturedAtUtc >= from)
-            .Take(limit)
-            .OrderBy(x => x.Id)
             .Select(x => new MetricPointDto
             {
                 CapturedAt = x.CapturedAtUtc,
@@ -162,7 +161,153 @@ public sealed class DashboardReadService
                 IsError = x.IsError,
                 RawResponse = x.RawResponse
             })
+            .AsAsyncEnumerable();
+
+        await foreach (var point in rows.WithCancellation(ct))
+        {
+            if (point.CapturedAt < from)
+                break;
+
+            int index = (int)Math.Clamp((point.CapturedAt - from).Ticks / bucketWidth.Ticks, 0, limit - 1);
+            (buckets[index] ??= new HistoryBucket()).Add(point);
+
+            if (rawPoints is not null)
+            {
+                rawPoints.Add(point);
+                if (rawPoints.Count > limit)
+                    rawPoints = null;
+            }
+        }
+
+        if (rawPoints is not null)
+        {
+            rawPoints.Reverse();
+            return rawPoints;
+        }
+
+        return buckets
+            .Where(b => b is not null)
+            .Select(b => b!.ToPoint())
             .ToList();
+    }
+
+    public async Task<ActivityTimelineDto> GetActivityTimelineAsync(
+        string agentId,
+        int minutes,
+        CancellationToken ct = default)
+    {
+        minutes = Math.Clamp(minutes, 1, MaxHistoryMinutes);
+
+        var to = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2));
+        var from = to.AddMinutes(-minutes);
+
+        // A segment is never shorter than the online window, so an online agent always lands a sample in it.
+        int segmentCount = (int)Math.Clamp(minutes / OnlineWindow.TotalMinutes, 1, MaxTimelineSegments);
+        var segmentWidth = TimeSpan.FromTicks((to - from).Ticks / segmentCount);
+
+        var samples = new int[segmentCount];
+        var errors = new int[segmentCount];
+        DateTimeOffset? earliest = null;
+        bool reachedOlderSample = false;
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+
+        var rows = db.MetricSamples
+            .AsNoTracking()
+            .Where(x => x.AgentId == agentId)
+            .OrderByDescending(x => x.Id)
+            .Select(x => new { x.CapturedAtUtc, x.IsError })
+            .AsAsyncEnumerable();
+
+        await foreach (var row in rows.WithCancellation(ct))
+        {
+            if (row.CapturedAtUtc < from)
+            {
+                reachedOlderSample = true;
+                break;
+            }
+
+            int index = (int)Math.Clamp((row.CapturedAtUtc - from).Ticks / segmentWidth.Ticks, 0, segmentCount - 1);
+            samples[index]++;
+            if (row.IsError)
+                errors[index]++;
+            earliest = row.CapturedAtUtc;
+        }
+
+        var segments = new List<ActivitySegmentDto>(segmentCount);
+        for (int i = 0; i < segmentCount; i++)
+        {
+            var start = from + segmentWidth * i;
+            var end = start + segmentWidth;
+            bool hasData = reachedOlderSample || (earliest.HasValue && end > earliest.Value);
+
+            segments.Add(new ActivitySegmentDto
+            {
+                Start = start,
+                End = end,
+                SampleCount = samples[i],
+                ErrorCount = errors[i],
+                HasData = hasData
+            });
+        }
+
+        var withData = segments.Where(s => s.HasData).ToList();
+        double? availability = withData.Count == 0
+            ? null
+            : withData.Count(s => s.Online) * 100d / withData.Count;
+
+        return new ActivityTimelineDto
+        {
+            Segments = segments,
+            AvailabilityPercent = availability,
+            TotalSamples = samples.Sum(),
+            TotalErrors = errors.Sum()
+        };
+    }
+
+    private const int MaxHistoryMinutes = 30 * 24 * 60;
+    private const int MaxHistoryPoints = 5000;
+    private const int MaxTimelineSegments = 120;
+    private static readonly TimeSpan OnlineWindow = TimeSpan.FromMinutes(2);
+
+    // Aggregates samples of one time bucket: numeric values are averaged,
+    // non-numeric values (e.g. uptime text) fall back to the newest sample.
+    private sealed class HistoryBucket
+    {
+        private MetricPointDto? _newest;
+        private double _sum;
+        private int _okCount;
+        private bool _allNumeric = true;
+
+        public void Add(MetricPointDto point)
+        {
+            _newest ??= point;
+
+            if (point.IsError)
+                return;
+
+            _okCount++;
+            if (double.TryParse(point.ValueText, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+                _sum += value;
+            else
+                _allNumeric = false;
+        }
+
+        public MetricPointDto ToPoint()
+        {
+            var newest = _newest!;
+            if (_okCount == 0 || !_allNumeric)
+                return newest;
+
+            string average = (_sum / _okCount).ToString("0.##", CultureInfo.InvariantCulture);
+            return new MetricPointDto
+            {
+                CapturedAt = newest.CapturedAt,
+                ValueText = average,
+                IsError = false,
+                RawResponse = $"OK|{average}"
+            };
+        }
     }
 
     public async Task<bool> DeleteAgentDataAsync(string agentId, CancellationToken ct = default)

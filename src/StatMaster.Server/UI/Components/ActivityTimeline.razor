@@ -1,0 +1,76 @@
+@using System.Globalization
+
+@if (Timeline.Segments.Count == 0)
+{
+    <p class="muted">No data in selected range.</p>
+}
+else
+{
+    <div class="chart-shell">
+        <div class="chart-y-caption">Online / offline</div>
+        <svg class="timeline-svg" viewBox="0 0 @ChartWidth @StripHeight" preserveAspectRatio="none">
+            @for (int i = 0; i < Timeline.Segments.Count; i++)
+            {
+                var segment = Timeline.Segments[i];
+                <rect class="@SegmentClass(segment)"
+                      x="@Format(i * SegmentWidth)" y="0"
+                      width="@Format(SegmentWidth)" height="@StripHeight">
+                    <title>@SegmentTitle(segment)</title>
+                </rect>
+            }
+        </svg>
+
+        <div class="chart-y-caption">Metric errors (max @MaxErrors per segment)</div>
+        <svg class="timeline-svg errors" viewBox="0 0 @ChartWidth @ErrorsHeight" preserveAspectRatio="none">
+            @for (int i = 0; i < Timeline.Segments.Count; i++)
+            {
+                var segment = Timeline.Segments[i];
+                if (segment.ErrorCount == 0)
+                    continue;
+
+                double barHeight = segment.ErrorCount / (double)MaxErrors * ErrorsHeight;
+                <rect class="timeline-error-bar"
+                      x="@Format(i * SegmentWidth)" y="@Format(ErrorsHeight - barHeight)"
+                      width="@Format(SegmentWidth)" height="@Format(barHeight)">
+                    <title>@SegmentTitle(segment)</title>
+                </rect>
+            }
+        </svg>
+
+        <div class="chart-axis-labels">
+            <span>@Timeline.Segments[0].Start.ToString(LabelFormat)</span>
+            <span>@Timeline.Segments[^1].End.ToString(LabelFormat)</span>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public ActivityTimelineDto Timeline { get; set; } = new();
+    [Parameter] public string LabelFormat { get; set; } = "hh:mm tt";
+
+    private const int ChartWidth = 1000;
+    private const int StripHeight = 40;
+    private const int ErrorsHeight = 60;
+
+    private double SegmentWidth => ChartWidth / (double)Timeline.Segments.Count;
+    private int MaxErrors => Math.Max(1, Timeline.Segments.Max(s => s.ErrorCount));
+
+    private static string SegmentClass(ActivitySegmentDto segment)
+    {
+        if (!segment.HasData)
+            return "timeline-nodata";
+
+        return segment.Online ? "timeline-online" : "timeline-offline";
+    }
+
+    private string SegmentTitle(ActivitySegmentDto segment)
+    {
+        string state = !segment.HasData ? "no data" : segment.Online ? "online" : "offline";
+        return $"{segment.Start.ToString(LabelFormat)} - {segment.End.ToString(LabelFormat)}: {state}, samples {segment.SampleCount}, errors {segment.ErrorCount}";
+    }
+
+    private static string Format(double value)
+    {
+        return value.ToString("0.##", CultureInfo.InvariantCulture);
+    }
+}
