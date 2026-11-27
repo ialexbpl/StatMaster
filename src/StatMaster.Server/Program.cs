@@ -9,11 +9,7 @@ using StatMaster.Server.Queries;
 
 FileLog.Start("server");//starts the file log for the server
 
-var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-{
-    Args = args,
-    WebRootPath = Path.Combine("UI", "wwwroot")
-});
+var builder = WebApplication.CreateBuilder(args);
 
 //wires automatically appsettings
 /*
