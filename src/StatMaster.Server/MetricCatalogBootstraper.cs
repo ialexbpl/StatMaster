@@ -49,20 +49,33 @@ public static class MetricCatalogBootstrapper
             row.UpdatedAtUtc = DateTimeOffset.UtcNow;//aktualizuje updatedatutc
         }  //bo to custom
 
+        // === SYNC USUWANIA ===
+        // Problem: petla wyzej tylko DODAJE / UPDATE. Jak wywalisz klucz z appsettings,
+        // stary wiersz zostaje w MetricDefinitions i scheduler dalej go pyta (np. unknown-key).
+        // Dlatego: lista kluczy z JSON = zrodlo prawdy "co wolno miec w katalogu DB".
 
+        // Czytamy CALA sekcje Items (nie ResolveEnabledItems!) —
+        // ResolveEnabledItems filtruje Enabled=true; tu potrzebujemy tez wylaczonych w JSON,
+        // zeby Enabled=false w configu NIE kasowalo wiersza z DB.
+        var allCatalogItems = configuration
+            .GetSection("MetricCatalog:Items") // ta sama sekcja co seed
+            .Get<List<MetricModel>>() // mapowanie JSON -> MetricModel
+            ?? new List<MetricModel>(); // brak sekcji = pusta lista (wtedy skasuje wszystko z DB)
 
-        //?? jaki byl zamysl ttego nie pamietam
+        // Zbior dozwolonych kluczy (case-insensitive jak reszta katalogu).
+        var catalogKeys = allCatalogItems
+            .Select(i => i.Key) // same stringi Key
+            .ToHashSet(StringComparer.OrdinalIgnoreCase); // szybkie Contains, bez rozrozniania wielkości liter
 
+        // Wiersze w DB, ktorych klucza NIE MA juz w appsettings = leftovery (valdyslaw, custom.os.version, ...).
+        var leftovers = db.MetricDefinitions
+            .Where(x => !catalogKeys.Contains(x.Key)) // nie ma w seedzie → do wywalenia
+            .ToList(); // materializacja przed RemoveRange
 
-        // OS is built-in (os.description). Do not keep a leftover custom.os.version schedule.
-        
-        var leftoverOsCustom = db.MetricDefinitions//pobieram wszystkie definicje metryk z DB do obiektu
-            .Where(x => x.Key == "custom.os.version")//filtrujemy po kluczu custom.os.version
-            .ToList();//zwracamy liste obiektow MetricDefinitionModel
+        // Kasujemy tylko definicje katalogu. MetricSamples (historia) zostaja — nie ma FK, UI i tak nie pokaze klucza bez definicji w schedule.
+        if (leftovers.Count > 0)
+            db.MetricDefinitions.RemoveRange(leftovers);
 
-        if (leftoverOsCustom.Count > 0)
-            db.MetricDefinitions.RemoveRange(leftoverOsCustom);
-
-        db.SaveChanges();//zapisujemy zmiany do bazy danych
+        db.SaveChanges();//zapisujemy zmiany do bazy danych (upsert + ewentualne delete)
     }
 }
