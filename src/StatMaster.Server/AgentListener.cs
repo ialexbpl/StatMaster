@@ -59,7 +59,7 @@ public sealed class AgentListener //class to listen for the agent and query the 
     }
     //_____________________nasłuch i polaczenie________________________________
 
-    //t oglowna petla nasluchujaca accept loop: kazde polaczenie dostaje wlasny watek OS (thread-per-connection)
+    //glowna petla nasluchujaca accept loop: kazde polaczenie to osobna asynchroniczna sesja (Task), bez dedykowanego watku OS
     public async Task ListenAndServeAsync( //petla akceptująca połączenia od agentów
         Func<string, Stream, CancellationToken, Task> sessionHandler, //sessionHandler to lambda zwrotna która obsługuje sesję agenta funkcja zwraca taska listner ja trzyma w pamięci 
         CancellationToken cancellationToken = default)
@@ -87,33 +87,13 @@ public sealed class AgentListener //class to listen for the agent and query the 
                 string remote = client.Client.RemoteEndPoint?.ToString() ?? "unknown"; //pobiera adres ip agenta
                 Console.WriteLine($"[Server] Agent connected: {remote}");
 
-                StartSessionThread(client, remote, sessionHandler, cancellationToken); //uruchamia watek dla danego agenta i zrzuca tam polaczenie i petla moze leciec dalej
-            }   //nizej mamy ta metode i podajemy watkowi argumenty ktorych potrzbuej do obsługi sesji agenta 
+                _ = HandleSessionAsync(client, sessionHandler, cancellationToken); //startujemy sesje bez await, petla od razu przyjmuje kolejnego agenta; wyjatki lapie HandleSessionAsync
+            }
         }
         finally
         {
             listener.Stop(); //zamykamy listener na koncu metody zebu zamknac nasluch po to zeby zwolnic port 
         }
-    }
-
-    private void StartSessionThread( //tworzy nowy watek dla danego agenta i zrzuca tam polaczenie i petla moze leciec dalej
-        TcpClient client, //gniazdo jeden agent
-        string remote, //adres ip agenta
-        Func<string, Stream, CancellationToken, Task> sessionHandler, //oddajemy do watku sessionHandler z program.cs
-        CancellationToken cancellationToken) //token anulowania sesji ctrl+c
-    {
-        var thread = new Thread(() =>
-        {                            //pdoajemy handlera tylko dalej
-            HandleSessionAsync(client, sessionHandler, cancellationToken).GetAwaiter().GetResult(); 
-                                                                        //blokuje ten nowo utworzony wątek, dopóki cała asynchroniczna metoda HandleSessionAsync nie zostanie wykonana
-        })
-        {
-            IsBackground = true,
-            Name = $"agent-session-{remote}"
-        };
-
-        Console.WriteLine($"[Server] Session thread started: {thread.Name} (id={thread.ManagedThreadId})");
-        thread.Start(); //rozpoczynamy watek tego agenta
     }
 
     private async Task HandleSessionAsync(
@@ -128,7 +108,7 @@ public sealed class AgentListener //class to listen for the agent and query the 
                 await using var netStream = client.GetStream(); //pobiera strumien danych z gniazda clienta
                 await using var sslStream = new SslStream(netStream, false, (_, _, _, _) => true); //tworzy nowy ssl stream z net streama naklada ssl na surowy strumien danych
 
-//__________________________authentication_____________________________________
+                //__________________________authentication_____________________________________
 
                     // wykonujemy kryptograficzy uscisk dloni  
                 await sslStream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
@@ -169,7 +149,7 @@ public sealed class AgentListener //class to listen for the agent and query the 
 
                 Console.WriteLine($"[Server] Hello accepted. agentId={agentId}"); //logujemy ze sesja zostala akceptowana
 
-//_______________cancelation token source inside handle session async_____________________________________
+                //_______________cancelation token source inside handle session async_____________________________________
 
                 //serce cyklu zycia sesji agenta i sprzatanie zasobow
                 using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); //Tworzy powiązany token anulowania reaguje na zam srv i reczne przerwanie
@@ -178,14 +158,14 @@ public sealed class AgentListener //class to listen for the agent and query the 
                 try
                 {     //To jest zwykłe wywołanie funkcji, jak foo(a, b, c).
                     await sessionHandler(agentId, sslStream, sessionCts.Token); //wywolujemy delegata lambdy
-                          //w tym miejscu watek pracuje i zeka dopoki komunikacja sie nie skonczy 
+                          //sesja czeka tu do konca komunikacji, ale nie blokuje zadnego watku (await)
                 }
                 finally
                 {
                     RemoveSession(agentId, sessionCts); //finally zawsze usuwa sesje ze slownika _sessions eliminuje dublowanie sesji
                 }
             }
-//mutex for preventing double sessions idea
+                
  
             catch (OperationCanceledException)
             {
@@ -248,4 +228,4 @@ public sealed class AgentListener //class to listen for the agent and query the 
 
         await db.SaveChangesAsync(cancellationToken);
     }
-}//Responsibility of file: accept connections and hand each TLS session to a dedicated OS thread.
+}//Responsibility of file: accept connections and run each TLS session as an independent async Task.
